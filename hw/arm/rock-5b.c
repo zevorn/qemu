@@ -10,6 +10,8 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "qemu/datadir.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
@@ -17,6 +19,7 @@
 #include "hw/arm/boot.h"
 #include "hw/arm/rk3588.h"
 #include "hw/core/boards.h"
+#include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/ssi/ssi.h"
@@ -26,6 +29,7 @@
 #include "system/device_tree.h"
 #include "system/kvm.h"
 #include "system/qtest.h"
+#include "system/reset.h"
 #include "system/system.h"
 
 #define TYPE_ROCK5B_MACHINE MACHINE_TYPE_NAME("rock-5b")
@@ -34,13 +38,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(Rock5BMachineState, ROCK5B_MACHINE)
 enum {
     ROCK5B_LOW_RAM,
     ROCK5B_HIGH_RAM,
+    ROCK5B_FIRMWARE,
 };
 
 static const MemMapEntry rock5b_memmap[] = {
     [ROCK5B_LOW_RAM]  = { 0x000000000, 0x0f0000000 },
     [ROCK5B_HIGH_RAM] = { 0x100000000, 0x310000000 },
+    [ROCK5B_FIRMWARE] = { 0x00200000, 0x01000000 },
 };
 
+#define ROCK5B_ATAGS_ADDR 0x001fe000
 #define ROCK5B_FLASH_SIZE (16 * MiB)
 /* UART2 drives the board's debug header. */
 #define ROCK5B_CONSOLE_UART 2
@@ -55,6 +62,58 @@ struct Rock5BMachineState {
     uint64_t high_ram_size;
     struct arm_boot_info binfo;
 };
+
+/*
+ * Compute the Rockchip ATAG checksum for the DDR memory description
+ * passed to U-Boot proper. The algorithm must match U-Boot's js_hash().
+ */
+static uint32_t rock5b_atags_hash(const uint32_t *data, size_t size)
+{
+    const uint8_t *bytes = (const uint8_t *)data;
+    uint32_t hash = 0x47c6a7e6;
+
+    for (size_t i = 0; i < size; i++) {
+        hash ^= (hash << 5) + bytes[i] + (hash >> 2);
+    }
+    return hash;
+}
+
+static void rock5b_create_atags(Rock5BMachineState *s)
+{
+    uint32_t tags[5 + 48 + 2] = { 0 };
+    uint32_t *ddr = tags + 5;
+    unsigned int banks = s->high_ram_size ? 2 : 1;
+
+    tags[0] = cpu_to_le32(5);
+    tags[1] = cpu_to_le32(0x54410001);
+    ddr[0] = cpu_to_le32(48);
+    ddr[1] = cpu_to_le32(0x54410052);
+    ddr[2] = cpu_to_le32(banks);
+    stq_le_p(&ddr[4 + 2 * banks], s->low_ram_size);
+    if (s->high_ram_size) {
+        stq_le_p(&ddr[6], rock5b_memmap[ROCK5B_HIGH_RAM].base);
+        stq_le_p(&ddr[4 + 2 * (banks + 1)], s->high_ram_size);
+    }
+    ddr[47] = cpu_to_le32(rock5b_atags_hash(ddr, 47 * sizeof(*ddr)));
+    rom_add_blob_fixed("rock-5b.atags", tags, sizeof(tags),
+                       ROCK5B_ATAGS_ADDR);
+}
+
+static void rock5b_reset(void *opaque)
+{
+    Rock5BMachineState *s = opaque;
+
+    for (unsigned int i = 0; i < RK3588_NUM_CPUS; i++) {
+        ARMCPU *cpu = &s->soc.cpu[i];
+
+        cpu_reset(CPU(cpu));
+        arm_emulate_firmware_reset(CPU(cpu), 2);
+        arm_rebuild_hflags(&cpu->env);
+        if (i == 0) {
+            cpu_set_pc(CPU(cpu), rock5b_memmap[ROCK5B_FIRMWARE].base);
+        }
+    }
+}
 
 /*
  * The first -serial option drives the debug console; further options
@@ -126,6 +185,38 @@ static void rock5b_modify_dtb(const struct arm_boot_info *binfo, void *fdt)
     }
 }
 
+static void rock5b_firmware_boot(Rock5BMachineState *s)
+{
+    MachineState *ms = MACHINE(s);
+
+    for (unsigned int i = 0; i < RK3588_NUM_CPUS; i++) {
+        object_property_set_int(OBJECT(&s->soc.cpu[i]), "psci-conduit",
+                                QEMU_PSCI_CONDUIT_SMC, &error_abort);
+    }
+    rock5b_create_atags(s);
+
+    if (ms->firmware) {
+        g_autofree char *filename = qemu_find_file(QEMU_FILE_TYPE_BIOS,
+                                                  ms->firmware);
+        ssize_t size;
+
+        if (!filename) {
+            error_report("rock-5b: cannot find firmware '%s'",
+                         ms->firmware);
+            exit(EXIT_FAILURE);
+        }
+        size = load_image_targphys(filename,
+                                   rock5b_memmap[ROCK5B_FIRMWARE].base,
+                                   rock5b_memmap[ROCK5B_FIRMWARE].size,
+                                   &error_fatal);
+        if (size <= 0) {
+            error_report("rock-5b: firmware image is empty");
+            exit(EXIT_FAILURE);
+        }
+    }
+    qemu_register_reset(rock5b_reset, s);
+}
+
 /*
  * arm_load_kernel() enters Linux at EL2, keeps the SMC PSCI conduit and
  * registers the CPU reset handlers.
@@ -155,18 +246,26 @@ static void rock5b_init(MachineState *ms)
         exit(EXIT_FAILURE);
     }
 
-    if (ms->firmware) {
-        error_report("rock-5b: -bios is not supported");
-        exit(EXIT_FAILURE);
-    }
     if (ms->kernel_filename) {
+        if (ms->firmware) {
+            error_report("rock-5b: -bios and -kernel cannot be combined");
+            exit(EXIT_FAILURE);
+        }
         if (!ms->dtb) {
             error_report("rock-5b: direct Linux boot requires -dtb");
             exit(EXIT_FAILURE);
         }
-    } else if (!qtest_enabled()) {
-        error_report("rock-5b: supply a Linux kernel with -kernel");
-        exit(EXIT_FAILURE);
+    } else {
+        if (ms->dtb) {
+            error_report("rock-5b: -dtb requires -kernel; U-Boot proper "
+                         "passes the device tree from the FIT");
+            exit(EXIT_FAILURE);
+        }
+        if (!ms->firmware && !qtest_enabled()) {
+            error_report("rock-5b: supply U-Boot proper with -bios or "
+                         "a Linux kernel with -kernel");
+            exit(EXIT_FAILURE);
+        }
     }
 
     /* Initialize the SoC object. */
@@ -195,7 +294,11 @@ static void rock5b_init(MachineState *ms)
 
     rock5b_create_flash(s);
 
-    rock5b_direct_boot(s);
+    if (ms->kernel_filename) {
+        rock5b_direct_boot(s);
+    } else {
+        rock5b_firmware_boot(s);
+    }
 }
 
 static void rock5b_class_init(ObjectClass *oc, const void *data)
