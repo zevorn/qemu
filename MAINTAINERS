@@ -1063,6 +1063,7 @@ M: Process Mission Chao Liu <chao.liu@processmission.com>
 L: qemu-arm@nongnu.org
 S: Maintained
 F: hw/arm/rk3588.c
+F: hw/misc/rockchip_cru.c
 F: include/hw/arm/rk3588.h
 
 SABRELITE / i.MX6
