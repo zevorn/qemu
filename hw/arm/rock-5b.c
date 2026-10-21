@@ -47,7 +47,6 @@ static const MemMapEntry rock5b_memmap[] = {
     [ROCK5B_FIRMWARE] = { 0x00200000, 0x01000000 },
 };
 
-#define ROCK5B_ATAGS_ADDR 0x001fe000
 #define ROCK5B_SPL_ADDR   0x00000000
 #define ROCK5B_SPL_SIZE   (4 * MiB)
 #define ROCK5B_BOOT_SRAM_ADDR 0xff000000
@@ -69,45 +68,8 @@ struct Rock5BMachineState {
     MemoryRegion stimer;
     uint64_t low_ram_size;
     uint64_t high_ram_size;
-    bool spl;
     struct arm_boot_info binfo;
 };
-
-/*
- * Compute the Rockchip ATAG checksum for the DDR memory description
- * passed to U-Boot proper. The algorithm must match U-Boot's js_hash().
- */
-static uint32_t rock5b_atags_hash(const uint32_t *data, size_t size)
-{
-    const uint8_t *bytes = (const uint8_t *)data;
-    uint32_t hash = 0x47c6a7e6;
-
-    for (size_t i = 0; i < size; i++) {
-        hash ^= (hash << 5) + bytes[i] + (hash >> 2);
-    }
-    return hash;
-}
-
-static void rock5b_create_atags(Rock5BMachineState *s)
-{
-    uint32_t tags[5 + 48 + 2] = { 0 };
-    uint32_t *ddr = tags + 5;
-    unsigned int banks = s->high_ram_size ? 2 : 1;
-
-    tags[0] = cpu_to_le32(5);
-    tags[1] = cpu_to_le32(0x54410001);
-    ddr[0] = cpu_to_le32(48);
-    ddr[1] = cpu_to_le32(0x54410052);
-    ddr[2] = cpu_to_le32(banks);
-    stq_le_p(&ddr[4 + 2 * banks], s->low_ram_size);
-    if (s->high_ram_size) {
-        stq_le_p(&ddr[6], rock5b_memmap[ROCK5B_HIGH_RAM].base);
-        stq_le_p(&ddr[4 + 2 * (banks + 1)], s->high_ram_size);
-    }
-    ddr[47] = cpu_to_le32(rock5b_atags_hash(ddr, 47 * sizeof(*ddr)));
-    rom_add_blob_fixed("rock-5b.atags", tags, sizeof(tags),
-                       ROCK5B_ATAGS_ADDR);
-}
 
 static void rock5b_reset(void *opaque)
 {
@@ -120,8 +82,7 @@ static void rock5b_reset(void *opaque)
         arm_emulate_firmware_reset(CPU(cpu), 2);
         arm_rebuild_hflags(&cpu->env);
         if (i == 0) {
-            cpu_set_pc(CPU(cpu), s->spl ? ROCK5B_SPL_ADDR :
-                        rock5b_memmap[ROCK5B_FIRMWARE].base);
+            cpu_set_pc(CPU(cpu), ROCK5B_SPL_ADDR);
         }
     }
 }
@@ -205,29 +166,19 @@ static void rock5b_firmware_boot(Rock5BMachineState *s)
                                 QEMU_PSCI_CONDUIT_SMC, &error_abort);
     }
 
-    if (!s->spl) {
-        rock5b_create_atags(s);
-    }
-
     if (ms->firmware) {
         g_autofree char *filename = qemu_find_file(QEMU_FILE_TYPE_BIOS,
                                                   ms->firmware);
-        hwaddr load_addr = s->spl ? ROCK5B_SPL_ADDR :
-                            rock5b_memmap[ROCK5B_FIRMWARE].base;
-        uint64_t load_size = s->spl ? ROCK5B_SPL_SIZE :
-                             rock5b_memmap[ROCK5B_FIRMWARE].size;
         ssize_t size;
 
         if (!filename) {
-            error_report("rock-5b: cannot find %s '%s'",
-                         s->spl ? "SPL" : "firmware", ms->firmware);
+            error_report("rock-5b: cannot find SPL '%s'", ms->firmware);
             exit(EXIT_FAILURE);
         }
-        size = load_image_targphys(filename, load_addr, load_size,
-                                   &error_fatal);
+        size = load_image_targphys(filename, ROCK5B_SPL_ADDR,
+                                   ROCK5B_SPL_SIZE, &error_fatal);
         if (size <= 0) {
-            error_report("rock-5b: %s image is empty",
-                         s->spl ? "SPL" : "firmware");
+            error_report("rock-5b: SPL image is empty");
             exit(EXIT_FAILURE);
         }
     }
@@ -248,29 +199,9 @@ static void rock5b_direct_boot(Rock5BMachineState *s)
     arm_load_kernel(&s->soc.cpu[0], MACHINE(s), &s->binfo);
 }
 
-static void rock5b_instance_init(Object *obj)
-{
-    ROCK5B_MACHINE(obj)->spl = true;
-}
-
-static bool rock5b_get_spl(Object *obj, Error **errp)
-{
-    return ROCK5B_MACHINE(obj)->spl;
-}
-
-static void rock5b_set_spl(Object *obj, bool value, Error **errp)
-{
-    ROCK5B_MACHINE(obj)->spl = value;
-}
-
 static void rock5b_init(MachineState *ms)
 {
     Rock5BMachineState *s = ROCK5B_MACHINE(ms);
-
-    /* Direct Linux boot does not use the SPL firmware path. */
-    if (ms->kernel_filename) {
-        s->spl = false;
-    }
 
     if (ms->ram_size < 128 * MiB || ms->ram_size > 16 * GiB) {
         error_report("rock-5b: memory size must be between "
@@ -299,14 +230,8 @@ static void rock5b_init(MachineState *ms)
             exit(EXIT_FAILURE);
         }
         if (!ms->firmware && !qtest_enabled()) {
-            error_report("rock-5b: supply U-Boot proper with -bios, "
-                         "U-Boot SPL with -bios and spl=on, or "
-                         "a Linux kernel with -kernel");
-            exit(EXIT_FAILURE);
-        }
-        if (s->spl && !ms->firmware) {
-            error_report("rock-5b: spl=on requires a U-Boot SPL image "
-                         "with -bios");
+            error_report("rock-5b: supply a U-Boot SPL image with -bios "
+                         "or a Linux kernel with -kernel");
             exit(EXIT_FAILURE);
         }
     }
@@ -335,7 +260,7 @@ static void rock5b_init(MachineState *ms)
                                     &s->high_ram);
     }
 
-    if (s->spl) {
+    if (!ms->kernel_filename) {
         memory_region_init_ram(&s->boot_sram, NULL,
                                "rock-5b.boot-sram", ROCK5B_BOOT_SRAM_SIZE,
                                &error_fatal);
@@ -373,19 +298,12 @@ static void rock5b_class_init(ObjectClass *oc, const void *data)
     mc->default_cpus = RK3588_NUM_CPUS;
     mc->max_cpus = RK3588_NUM_CPUS;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a55");
-
-    object_class_property_add_bool(oc, "spl", rock5b_get_spl,
-                                   rock5b_set_spl);
-    object_class_property_set_description(oc, "spl",
-        "boot a U-Boot SPL image from -bios (default on; "
-        "set spl=off to boot U-Boot proper directly)");
 }
 
 static const TypeInfo rock5b_typeinfo = {
     .name = TYPE_ROCK5B_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Rock5BMachineState),
-    .instance_init = rock5b_instance_init,
     .class_init = rock5b_class_init,
 };
 
