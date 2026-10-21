@@ -48,6 +48,8 @@ static const MemMapEntry rock5b_memmap[] = {
 };
 
 #define ROCK5B_ATAGS_ADDR 0x001fe000
+#define ROCK5B_SPL_ADDR   0x00000000
+#define ROCK5B_SPL_SIZE   (4 * MiB)
 #define ROCK5B_FLASH_SIZE (16 * MiB)
 /* UART2 drives the board's debug header. */
 #define ROCK5B_CONSOLE_UART 2
@@ -60,6 +62,7 @@ struct Rock5BMachineState {
     MemoryRegion high_ram;
     uint64_t low_ram_size;
     uint64_t high_ram_size;
+    bool spl;
     struct arm_boot_info binfo;
 };
 
@@ -110,7 +113,8 @@ static void rock5b_reset(void *opaque)
         arm_emulate_firmware_reset(CPU(cpu), 2);
         arm_rebuild_hflags(&cpu->env);
         if (i == 0) {
-            cpu_set_pc(CPU(cpu), rock5b_memmap[ROCK5B_FIRMWARE].base);
+            cpu_set_pc(CPU(cpu), s->spl ? ROCK5B_SPL_ADDR :
+                        rock5b_memmap[ROCK5B_FIRMWARE].base);
         }
     }
 }
@@ -193,24 +197,30 @@ static void rock5b_firmware_boot(Rock5BMachineState *s)
         object_property_set_int(OBJECT(&s->soc.cpu[i]), "psci-conduit",
                                 QEMU_PSCI_CONDUIT_SMC, &error_abort);
     }
-    rock5b_create_atags(s);
+
+    if (!s->spl) {
+        rock5b_create_atags(s);
+    }
 
     if (ms->firmware) {
         g_autofree char *filename = qemu_find_file(QEMU_FILE_TYPE_BIOS,
                                                   ms->firmware);
+        hwaddr load_addr = s->spl ? ROCK5B_SPL_ADDR :
+                            rock5b_memmap[ROCK5B_FIRMWARE].base;
+        uint64_t load_size = s->spl ? ROCK5B_SPL_SIZE :
+                             rock5b_memmap[ROCK5B_FIRMWARE].size;
         ssize_t size;
 
         if (!filename) {
-            error_report("rock-5b: cannot find firmware '%s'",
-                         ms->firmware);
+            error_report("rock-5b: cannot find %s '%s'",
+                         s->spl ? "SPL" : "firmware", ms->firmware);
             exit(EXIT_FAILURE);
         }
-        size = load_image_targphys(filename,
-                                   rock5b_memmap[ROCK5B_FIRMWARE].base,
-                                   rock5b_memmap[ROCK5B_FIRMWARE].size,
+        size = load_image_targphys(filename, load_addr, load_size,
                                    &error_fatal);
         if (size <= 0) {
-            error_report("rock-5b: firmware image is empty");
+            error_report("rock-5b: %s image is empty",
+                         s->spl ? "SPL" : "firmware");
             exit(EXIT_FAILURE);
         }
     }
@@ -231,9 +241,24 @@ static void rock5b_direct_boot(Rock5BMachineState *s)
     arm_load_kernel(&s->soc.cpu[0], MACHINE(s), &s->binfo);
 }
 
+static bool rock5b_get_spl(Object *obj, Error **errp)
+{
+    return ROCK5B_MACHINE(obj)->spl;
+}
+
+static void rock5b_set_spl(Object *obj, bool value, Error **errp)
+{
+    ROCK5B_MACHINE(obj)->spl = value;
+}
+
 static void rock5b_init(MachineState *ms)
 {
     Rock5BMachineState *s = ROCK5B_MACHINE(ms);
+
+    if (s->spl && ms->kernel_filename) {
+        error_report("rock-5b: spl=on cannot be combined with -kernel");
+        exit(EXIT_FAILURE);
+    }
 
     if (ms->ram_size < 128 * MiB || ms->ram_size > 16 * GiB) {
         error_report("rock-5b: memory size must be between "
@@ -262,8 +287,14 @@ static void rock5b_init(MachineState *ms)
             exit(EXIT_FAILURE);
         }
         if (!ms->firmware && !qtest_enabled()) {
-            error_report("rock-5b: supply U-Boot proper with -bios or "
+            error_report("rock-5b: supply U-Boot proper with -bios, "
+                         "U-Boot SPL with -bios and spl=on, or "
                          "a Linux kernel with -kernel");
+            exit(EXIT_FAILURE);
+        }
+        if (s->spl && !ms->firmware) {
+            error_report("rock-5b: spl=on requires a U-Boot SPL image "
+                         "with -bios");
             exit(EXIT_FAILURE);
         }
     }
@@ -313,6 +344,11 @@ static void rock5b_class_init(ObjectClass *oc, const void *data)
     mc->default_cpus = RK3588_NUM_CPUS;
     mc->max_cpus = RK3588_NUM_CPUS;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a55");
+
+    object_class_property_add_bool(oc, "spl", rock5b_get_spl,
+                                   rock5b_set_spl);
+    object_class_property_set_description(oc, "spl",
+        "boot a U-Boot SPL image from -bios instead of U-Boot proper");
 }
 
 static const TypeInfo rock5b_typeinfo = {
