@@ -1066,8 +1066,11 @@ F: hw/arm/rk3588.c
 F: hw/arm/rock-5b.c
 F: hw/misc/rockchip_cru.c
 F: hw/misc/rockchip_otp.c
+F: hw/misc/rk3588-scmci.c
 F: hw/ssi/rockchip_sfc.c
+F: include/hw/arm/arm-smc.h
 F: include/hw/arm/rk3588.h
+F: include/hw/misc/rk3588-scmci.h
 F: docs/system/arm/rock-5b.rst
 F: tests/functional/aarch64/test_rock_5b.py
 
