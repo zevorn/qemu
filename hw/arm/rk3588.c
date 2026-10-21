@@ -71,6 +71,8 @@ static const UnimplementedDeviceConfig rk3588_unimpl_devices[] = {
     RK3588_UNIMPLEMENTED("pcie2x1l0-dbi-low", 0xf5800000, 4 * MiB),
     RK3588_UNIMPLEMENTED("pcie2x1l1-dbi-low", 0xf5c00000, 4 * MiB),
     RK3588_UNIMPLEMENTED("pcie2x1l2-dbi-low", 0xf6000000, 4 * MiB),
+    RK3588_UNIMPLEMENTED("firewall-ddr", 0xfe030000, 32 * KiB),
+    RK3588_UNIMPLEMENTED("firewall-sysmem", 0xfe038000, 32 * KiB),
     RK3588_UNIMPLEMENTED("gpu-g610", 0xfb000000, 16 * MiB),
     RK3588_UNIMPLEMENTED("usb3-0", 0xfc000000, 4 * MiB),
     RK3588_UNIMPLEMENTED("usb3-1", 0xfc400000, 4 * MiB),

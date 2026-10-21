@@ -50,6 +50,11 @@ static const MemMapEntry rock5b_memmap[] = {
 #define ROCK5B_ATAGS_ADDR 0x001fe000
 #define ROCK5B_SPL_ADDR   0x00000000
 #define ROCK5B_SPL_SIZE   (4 * MiB)
+#define ROCK5B_BOOT_SRAM_ADDR 0xff000000
+#define ROCK5B_BOOT_SRAM_SIZE 0x10000
+#define ROCK5B_BOOTSOURCE_ID  3 /* BROM_BOOTSOURCE_FSPI_M0 */
+#define ROCK5B_STIMER_ADDR    0xfd8c8000
+#define ROCK5B_STIMER_SIZE    0x1000
 #define ROCK5B_FLASH_SIZE (16 * MiB)
 /* UART2 drives the board's debug header. */
 #define ROCK5B_CONSOLE_UART 2
@@ -60,6 +65,8 @@ struct Rock5BMachineState {
     RK3588SoCState soc;
     MemoryRegion low_ram;
     MemoryRegion high_ram;
+    MemoryRegion boot_sram;
+    MemoryRegion stimer;
     uint64_t low_ram_size;
     uint64_t high_ram_size;
     bool spl;
@@ -241,6 +248,11 @@ static void rock5b_direct_boot(Rock5BMachineState *s)
     arm_load_kernel(&s->soc.cpu[0], MACHINE(s), &s->binfo);
 }
 
+static void rock5b_instance_init(Object *obj)
+{
+    ROCK5B_MACHINE(obj)->spl = true;
+}
+
 static bool rock5b_get_spl(Object *obj, Error **errp)
 {
     return ROCK5B_MACHINE(obj)->spl;
@@ -255,9 +267,9 @@ static void rock5b_init(MachineState *ms)
 {
     Rock5BMachineState *s = ROCK5B_MACHINE(ms);
 
-    if (s->spl && ms->kernel_filename) {
-        error_report("rock-5b: spl=on cannot be combined with -kernel");
-        exit(EXIT_FAILURE);
+    /* Direct Linux boot does not use the SPL firmware path. */
+    if (ms->kernel_filename) {
+        s->spl = false;
     }
 
     if (ms->ram_size < 128 * MiB || ms->ram_size > 16 * GiB) {
@@ -323,6 +335,23 @@ static void rock5b_init(MachineState *ms)
                                     &s->high_ram);
     }
 
+    if (s->spl) {
+        memory_region_init_ram(&s->boot_sram, NULL,
+                               "rock-5b.boot-sram", ROCK5B_BOOT_SRAM_SIZE,
+                               &error_fatal);
+        memory_region_add_subregion(get_system_memory(),
+                                    ROCK5B_BOOT_SRAM_ADDR, &s->boot_sram);
+        stl_le_p(memory_region_get_ram_ptr(&s->boot_sram) + 0x10,
+                 ROCK5B_BOOTSOURCE_ID);
+
+        memory_region_init_ram(&s->stimer, NULL, "rock-5b.stimer",
+                               ROCK5B_STIMER_SIZE, &error_fatal);
+        memory_region_add_subregion(get_system_memory(), ROCK5B_STIMER_ADDR,
+                                    &s->stimer);
+        /* Pretend the secure timer was already initialized. */
+        stl_le_p(memory_region_get_ram_ptr(&s->stimer) + 4, 1);
+    }
+
     rock5b_create_flash(s);
 
     if (ms->kernel_filename) {
@@ -348,13 +377,15 @@ static void rock5b_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "spl", rock5b_get_spl,
                                    rock5b_set_spl);
     object_class_property_set_description(oc, "spl",
-        "boot a U-Boot SPL image from -bios instead of U-Boot proper");
+        "boot a U-Boot SPL image from -bios (default on; "
+        "set spl=off to boot U-Boot proper directly)");
 }
 
 static const TypeInfo rock5b_typeinfo = {
     .name = TYPE_ROCK5B_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Rock5BMachineState),
+    .instance_init = rock5b_instance_init,
     .class_init = rock5b_class_init,
 };
 
