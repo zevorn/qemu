@@ -22,14 +22,14 @@ of RAM, with 2 GiB as the default.
 Boot options
 ------------
 
-The ``rock-5b`` machine boots U-Boot proper when ``-bios`` is given and
+The ``rock-5b`` machine boots U-Boot SPL when ``-bios`` is given and
 Linux directly when ``-kernel`` is given; one of the two is required.
 Both methods start the primary CPU in non-secure EL2 and provide PSCI
-through SMC calls. DRAM and clocks are assumed to be initialized;
-BootROM, DDR training firmware, SPL and BL31 are not modeled.
+through SMC calls. DRAM is assumed to be initialized;
+BootROM, DDR training firmware and BL31 are not modeled.
 
-U-Boot proper is supplied as a raw binary with ``-bios``. QEMU loads it
-at ``0x00200000``, so it must be linked for that address. The device tree
+U-Boot SPL is supplied as a raw binary with ``-bios``. QEMU loads it
+at ``0x00000000``; SPL loads U-Boot proper from SPI NOR. The device tree
 is taken from the Linux FIT image loaded by U-Boot, so ``-dtb`` cannot be
 used with this method.
 
@@ -44,17 +44,17 @@ The first ``-serial`` option connects to UART2, the debug console on
 the board's header; further ``-serial`` options connect to UART1 and
 UART3 through UART9 in that order.
 
-U-Boot proper boot
-~~~~~~~~~~~~~~~~~~
+U-Boot SPL boot
+~~~~~~~~~~~~~~
 
-With ``u-boot-dtb.bin`` and ``spi-nor.img``:
+With ``u-boot-spl.bin`` and ``spi-nor.img``:
 
 .. code-block:: bash
 
    $ qemu-system-aarch64 \
        -machine rock-5b -m 2G -smp 8 \
        -display none -monitor none -serial stdio \
-       -bios u-boot-dtb.bin \
+       -bios u-boot-spl.bin \
        -drive if=mtd,index=0,file=spi-nor.img,format=raw
 
 The SPI NOR image must be exactly 16 MiB. Add ``snapshot=on`` to the
