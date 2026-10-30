@@ -1,4 +1,4 @@
-# Functional test for ROCK 5B U-Boot and direct Linux boot
+# Functional test for ROCK 5B SPL, U-Boot and direct Linux boot
 #
 # Copyright (C) 2026 Process Mission
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -15,16 +15,18 @@ class Rock5BMachine(QemuSystemTest):
     IMAGE_URL = os.getenv('QEMU_TEST_ROCK5B_IMAGE_URL')
     ASSET_IMAGE = Asset(
         IMAGE_URL,
-        'bbb9f887c201005d92ddcf743380cc7a45b09d61773316fc97d854309842c4fa'
+        '8fa455a26095774a6ee762d78e57bffc39b2ab8cb549388cb979c9c06164ea4a'
     ) if IMAGE_URL else None
 
-    UBOOT_PATTERNS = ('U-Boot 2025.01',
+    UBOOT_PATTERNS = ('U-Boot SPL 2025.01',
+                      'Trying to boot from SPI',
+                      'U-Boot 2025.01',
                       'SF: Detected xt25f128',
                       'SF: 12582912 bytes @ 0x400000 Read: OK',
                       'Starting kernel')
     LINUX_PATTERNS = ('Booting Linux on physical CPU',)
     LINUX_APPEND = ('console=ttyS2,1500000n8 '
-                    'earlycon=uart8250,mmio32,0xfeb50000,1500000n8 '
+                    'earlycon=uart8250,mmio32,0xfeb50000 '
                     'rdinit=/init')
 
     def _extract_images(self) -> None:
@@ -39,7 +41,7 @@ class Rock5BMachine(QemuSystemTest):
         self.archive_extract(archive, format='tar')
 
     def _boot_and_login(self, patterns: tuple[str, ...]) -> None:
-        for pattern in patterns + ('rock-5b login:',):
+        for pattern in patterns + ('rock5b login:',):
             wait_for_console_pattern(self, pattern, 'Kernel panic')
         exec_command_and_wait_for_pattern(self, 'root', '# ')
 
@@ -81,7 +83,7 @@ class Rock5BMachine(QemuSystemTest):
     @skipIfMissingCommands('zstd')
     def test_flash_boot(self) -> None:
         self._extract_images()
-        firmware = self.scratch_file('images', 'u-boot-dtb.bin')
+        firmware = self.scratch_file('images', 'u-boot-spl.bin')
         flash = self.scratch_file('images', 'spi-nor.img')
 
         self.vm.set_console()
