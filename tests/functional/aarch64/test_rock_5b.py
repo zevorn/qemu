@@ -3,8 +3,6 @@
 # Copyright (C) 2026 Process Mission
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-import os
-
 from qemu_test import Asset, QemuSystemTest, skipIfMissingCommands
 from qemu_test import exec_command, exec_command_and_wait_for_pattern
 from qemu_test import wait_for_console_pattern
@@ -12,11 +10,10 @@ from qemu_test import wait_for_console_pattern
 
 class Rock5BMachine(QemuSystemTest):
 
-    IMAGE_URL = os.getenv('QEMU_TEST_ROCK5B_IMAGE_URL')
     ASSET_IMAGE = Asset(
-        IMAGE_URL,
-        '8fa455a26095774a6ee762d78e57bffc39b2ab8cb549388cb979c9c06164ea4a'
-    ) if IMAGE_URL else None
+        ('https://github.com/processmission/qemu-machine-images/releases/'
+         'download/v1.2.0/aarch64-rock-5b-v1.2.0.tar.zst'),
+        'bbec789f25a5e87adb1aeabf58294551d2a26bbf076e0041935f307a9492ce6f')
 
     UBOOT_PATTERNS = ('U-Boot SPL 2025.01',
                       'Trying to boot from SPI',
@@ -30,10 +27,6 @@ class Rock5BMachine(QemuSystemTest):
                     'rdinit=/init')
 
     def _extract_images(self) -> None:
-        if self.ASSET_IMAGE is None:
-            self.skipTest('Set QEMU_TEST_ROCK5B_IMAGE_URL to the '
-                          'qemu-machine-images archive URL')
-
         self.require_accelerator('tcg')
         self.set_machine('rock-5b')
         archive = self.uncompress(self.ASSET_IMAGE, target='images.tar',
