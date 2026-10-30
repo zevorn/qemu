@@ -21,7 +21,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(RockchipCRUState, ROCKCHIP_CRU)
 
 #define ROCKCHIP_CRU_SIZE 0x5c000
-#define ROCKCHIP_CRU_NUM_REGS (9 * 4 + 10)
+#define ROCKCHIP_CRU_NUM_REGS (10 * 4 + 11)
 
 struct RockchipCRUState {
     SysBusDevice parent_obj;
@@ -79,10 +79,12 @@ static const RegisterAccessInfo rockchip_cru_pll_regs[][4] = {
     CRU_PLL("GPLL", 0x001c0),
     CRU_PLL("NPLL", 0x001e0),
     CRU_PLL("PPLL", 0x08200),
+    CRU_PLL("SPLL", 0x18220),
 };
 
 static const RegisterAccessInfo rockchip_cru_clock_regs[] = {
     CRU_CLOCK("MODE_CON0", 0x00280),
+    CRU_CLOCK("SBUS_MODE_CON0", 0x18280),
     CRU_CLOCK("CLKSEL_CON8", 0x00320),
     CRU_CLOCK("CLKSEL_CON9", 0x00324),
     CRU_CLOCK("CLKSEL_CON38", 0x00398),
