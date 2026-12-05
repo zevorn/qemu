@@ -933,17 +933,18 @@ int riscv_cpu_pending_to_irq(CPURISCVState *env,
  */
 uint64_t riscv_cpu_all_pending(CPURISCVState *env)
 {
-    uint32_t gein = get_field(env->hstatus, HSTATUS_VGEIN);
-    uint64_t vsgein = (env->hgeip & (1ULL << gein)) ? MIP_VSEIP : 0;
-    uint64_t vstip = (env->vstime_irq) ? MIP_VSTIP : 0;
+    uint32_t gein = get_field(qatomic_read(&env->hstatus), HSTATUS_VGEIN);
+    uint64_t vsgein = (qatomic_read(&env->hgeip) & (1ULL << gein)) ?
+                      MIP_VSEIP : 0;
+    uint64_t vstip = qatomic_read(&env->vstime_irq) ? MIP_VSTIP : 0;
     uint64_t mip = riscv_cpu_get_mip(env);
 
-    return (mip | vsgein | vstip) & env->mie;
+    return (mip | vsgein | vstip) & qatomic_read(&env->mie);
 }
 
 int riscv_cpu_mirq_pending(CPURISCVState *env)
 {
-    uint64_t irqs = riscv_cpu_all_pending(env) & ~env->mideleg &
+    uint64_t irqs = riscv_cpu_all_pending(env) & ~qatomic_read(&env->mideleg) &
                     ~(MIP_SGEIP | MIP_VSSIP | MIP_VSTIP | MIP_VSEIP);
 
     return riscv_cpu_pending_to_irq(env, IRQ_M_EXT, IPRIO_DEFAULT_M,
@@ -952,8 +953,11 @@ int riscv_cpu_mirq_pending(CPURISCVState *env)
 
 int riscv_cpu_sirq_pending(CPURISCVState *env)
 {
-    uint64_t irqs = riscv_cpu_all_pending(env) & env->mideleg & ~env->hideleg;
-    uint64_t irqs_f = env->mvip & env->mvien & ~env->mideleg & env->sie;
+    uint64_t mideleg = qatomic_read(&env->mideleg);
+    uint64_t irqs = riscv_cpu_all_pending(env) & mideleg &
+                    ~qatomic_read(&env->hideleg);
+    uint64_t irqs_f = qatomic_read(&env->mvip) & qatomic_read(&env->mvien) &
+                      ~mideleg & qatomic_read(&env->sie);
 
     return riscv_cpu_pending_to_irq(env, IRQ_S_EXT, IPRIO_DEFAULT_S,
                                     irqs | irqs_f, env->siprio);
@@ -961,8 +965,11 @@ int riscv_cpu_sirq_pending(CPURISCVState *env)
 
 int riscv_cpu_vsirq_pending(CPURISCVState *env)
 {
-    uint64_t irqs = riscv_cpu_all_pending(env) & env->mideleg & env->hideleg;
-    uint64_t irqs_f_vs = env->hvip & env->hvien & ~env->hideleg & env->vsie;
+    uint64_t hideleg = qatomic_read(&env->hideleg);
+    uint64_t irqs = riscv_cpu_all_pending(env) & qatomic_read(&env->mideleg) &
+                    hideleg;
+    uint64_t irqs_f_vs = qatomic_read(&env->hvip) & qatomic_read(&env->hvien) &
+                         ~hideleg & qatomic_read(&env->vsie);
     uint64_t vsbits;
 
     /* Bring VS-level bits to correct position */
@@ -1517,10 +1524,11 @@ static void riscv_cpu_set_irq(void *opaque, int irq, int level)
         }
 
         /* Update HGEIP CSR */
-        env->hgeip &= ~(1ULL << irq);
+        uint64_t hgeip = env->hgeip & ~(1ULL << irq);
         if (level) {
-            env->hgeip |= 1ULL << irq;
+            hgeip |= 1ULL << irq;
         }
+        qatomic_set_mb(&env->hgeip, hgeip);
 
         if (kvm_enabled()) {
             kvm_riscv_set_irq(cpu, irq, level);

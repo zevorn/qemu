@@ -18,6 +18,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "cpu.h"
@@ -2401,7 +2402,7 @@ static RISCVException rmw_mideleg64(CPURISCVState *env, int csrno,
     }
 
     if (new_mideleg != old_mideleg) {
-        env->mideleg = new_mideleg;
+        qatomic_set(&env->mideleg, new_mideleg);
         riscv_cpu_interrupt(env);
     }
 
@@ -2452,11 +2453,13 @@ static RISCVException rmw_mie64(CPURISCVState *env, int csrno,
         *ret_val = env->mie;
     }
 
-    env->mie = (env->mie & ~mask) | (new_val & mask);
+    uint64_t new_mie = (env->mie & ~mask) | (new_val & mask);
 
     if (!riscv_has_ext(env, RVH)) {
-        env->mie &= ~((uint64_t)HS_MODE_INTERRUPTS);
+        new_mie &= ~((uint64_t)HS_MODE_INTERRUPTS);
     }
+
+    qatomic_set(&env->mie, new_mie);
 
     return RISCV_EXCP_NONE;
 }
@@ -2506,7 +2509,7 @@ static RISCVException rmw_mvien64(CPURISCVState *env, int csrno,
 
     uint64_t new_mvien = (env->mvien & ~mask) | (new_val & mask);
     if (new_mvien != env->mvien) {
-        env->mvien = new_mvien;
+        qatomic_set(&env->mvien, new_mvien);
         riscv_cpu_interrupt(env);
     }
 
@@ -4140,8 +4143,8 @@ static RISCVException rmw_mip64(CPURISCVState *env, int csrno,
 
     if (csrno != CSR_HVIP) {
         gin = get_field(env->hstatus, HSTATUS_VGEIN);
-        old_mip |= (env->hgeip & (1ULL << gin)) ? MIP_VSEIP : 0;
-        old_mip |= env->vstime_irq ? MIP_VSTIP : 0;
+        old_mip |= (qatomic_read(&env->hgeip) & (1ULL << gin)) ? MIP_VSEIP : 0;
+        old_mip |= qatomic_read(&env->vstime_irq) ? MIP_VSTIP : 0;
     }
 
     if (ret_val) {
@@ -4272,7 +4275,8 @@ static RISCVException rmw_mvip64(CPURISCVState *env, int csrno,
      * in mip in rmw_mip above.
      */
     if (wr_mask_mvip) {
-        env->mvip = (env->mvip & ~wr_mask_mvip) | (new_val & wr_mask_mvip);
+        qatomic_set_mb(&env->mvip,
+                       (env->mvip & ~wr_mask_mvip) | (new_val & wr_mask_mvip));
 
         /*
          * Given mvip is separate source from mip, we need to trigger interrupt
@@ -4414,7 +4418,7 @@ static RISCVException rmw_vsie64(CPURISCVState *env, int csrno,
     rval_vs = env->vsie & nalias_mask;
     uint64_t new_vsie = (env->vsie & ~wr_mask_vsie) | (new_val & wr_mask_vsie);
     if (new_vsie != env->vsie) {
-        env->vsie = new_vsie;
+        qatomic_set(&env->vsie, new_vsie);
         riscv_cpu_interrupt(env);
     }
 
@@ -4497,7 +4501,7 @@ static RISCVException rmw_sie64(CPURISCVState *env, int csrno,
 
         uint64_t new_sie = (env->sie & ~sie_mask) | (new_val & sie_mask);
         if (new_sie != env->sie) {
-            env->sie = new_sie;
+            qatomic_set(&env->sie, new_sie);
             riscv_cpu_interrupt(env);
         }
     }
@@ -4888,7 +4892,7 @@ static RISCVException read_vstopi(CPURISCVState *env, int csrno,
     if (gein) {
         uint64_t mip = riscv_cpu_get_mip(env);
 
-        vsgein = (env->hgeip & (1ULL << gein)) ? MIP_VSEIP : 0;
+        vsgein = (qatomic_read(&env->hgeip) & (1ULL << gein)) ? MIP_VSEIP : 0;
         vseip = env->mie & (mip | vsgein) & MIP_VSEIP;
         if (gein <= env->geilen && vseip) {
             siid[scount] = IRQ_S_EXT;
@@ -5032,7 +5036,7 @@ static RISCVException write_hstatus(CPURISCVState *env, int csrno,
     }
     uint64_t old_hstatus = env->hstatus;
     uint64_t new_hstatus = (old_hstatus & ~mask) | (val & mask);
-    env->hstatus = new_hstatus;
+    qatomic_set(&env->hstatus, new_hstatus);
     if ((old_hstatus ^ new_hstatus) & HSTATUS_VGEIN) {
         riscv_cpu_interrupt(env);
     }
@@ -5112,7 +5116,7 @@ static RISCVException rmw_hvien64(CPURISCVState *env, int csrno,
 
     uint64_t new_hvien = (env->hvien & ~mask) | (new_val & mask);
     if (new_hvien != env->hvien) {
-        env->hvien = new_hvien;
+        qatomic_set(&env->hvien, new_hvien);
         riscv_cpu_interrupt(env);
     }
 
@@ -5189,7 +5193,7 @@ static RISCVException rmw_hideleg64(CPURISCVState *env, int csrno,
 
     uint64_t new_hideleg = (env->hideleg & ~mask) | (new_val & mask);
     if (new_hideleg != env->hideleg) {
-        env->hideleg = new_hideleg;
+        qatomic_set(&env->hideleg, new_hideleg);
         riscv_cpu_interrupt(env);
     }
     return RISCV_EXCP_NONE;
@@ -5306,7 +5310,8 @@ static RISCVException rmw_hvip64(CPURISCVState *env, int csrno,
     old_hvip = env->hvip;
 
     if (wr_mask_hvip) {
-        env->hvip = (env->hvip & ~wr_mask_hvip) | (new_val & wr_mask_hvip);
+        qatomic_set_mb(&env->hvip,
+                       (env->hvip & ~wr_mask_hvip) | (new_val & wr_mask_hvip));
 
         /*
          * Given hvip is separate source from mip, we need to trigger interrupt
