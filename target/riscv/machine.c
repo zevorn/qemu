@@ -405,6 +405,11 @@ static int riscv_cpu_post_load(void *opaque, int version_id)
     CPURISCVState *env = &cpu->env;
 
     env->xl = cpu_recompute_xl(env);
+#ifdef CONFIG_TCG
+    if (tcg_enabled()) {
+        riscv_cpu_interrupt(env);
+    }
+#endif
     return 0;
 }
 
