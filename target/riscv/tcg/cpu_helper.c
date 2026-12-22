@@ -526,14 +526,21 @@ bool riscv_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
 
         int interruptno = riscv_cpu_local_irq_pending(env);
         if (interruptno >= 0) {
-            cs->exception_index = RISCV_EXCP_INT_FLAG | interruptno;
-            riscv_cpu_do_interrupt(cs);
-            return true;
+            BQL_LOCK_GUARD();
+            interruptno = riscv_cpu_local_irq_pending(env);
+            if (interruptno >= 0) {
+                cs->exception_index = RISCV_EXCP_INT_FLAG | interruptno;
+                riscv_cpu_do_interrupt(cs);
+                return true;
+            }
         }
 
         if ((interrupt_request & CPU_INTERRUPT_HARD) &&
             !riscv_cpu_has_hard_irq(env)) {
-            cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
+            BQL_LOCK_GUARD();
+            if (!riscv_cpu_has_hard_irq(env)) {
+                cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
+            }
         }
     }
     return false;
