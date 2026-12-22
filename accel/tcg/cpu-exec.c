@@ -808,6 +808,29 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
     assert(!cpu_test_interrupt(cpu, ~0));
 #else
     if (unlikely(cpu_test_interrupt(cpu, ~0))) {
+        const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
+        const int core_mask = CPU_INTERRUPT_DEBUG | CPU_INTERRUPT_HALT |
+                              CPU_INTERRUPT_RESET | CPU_INTERRUPT_EXITTB;
+        int interrupt_request = qatomic_read(&cpu->interrupt_request);
+
+        if (tcg_ops->cpu_exec_interrupt_unlocked &&
+            replay_mode == REPLAY_MODE_NONE &&
+            !(interrupt_request & core_mask)) {
+            if (unlikely(cpu->singlestep_flags & SSTEP_NOIRQ)) {
+                /* Mask out external interrupts for this step. */
+                interrupt_request &= ~CPU_INTERRUPT_SSTEP_MASK;
+            }
+            if (tcg_ops->cpu_exec_interrupt_unlocked(cpu, interrupt_request)) {
+                if (unlikely(cpu_single_stepping(cpu))) {
+                    cpu->exception_index = EXCP_DEBUG;
+                    return true;
+                }
+                cpu->exception_index = -1;
+                *last_tb = NULL;
+            }
+            goto check_exit;
+        }
+
         bql_lock();
         if (cpu_test_interrupt(cpu, CPU_INTERRUPT_DEBUG)) {
             cpu_reset_interrupt(cpu, CPU_INTERRUPT_DEBUG);
@@ -825,8 +848,11 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
             bql_unlock();
             return true;
         } else {
-            const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
-            int interrupt_request = cpu->interrupt_request;
+            bool (*exec_interrupt)(CPUState *, int) =
+                tcg_ops->cpu_exec_interrupt ?:
+                tcg_ops->cpu_exec_interrupt_unlocked;
+
+            interrupt_request = cpu->interrupt_request;
 
             if (cpu_test_interrupt(cpu, CPU_INTERRUPT_RESET)) {
                 replay_interrupt();
@@ -846,7 +872,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
              * True when it is, and we should restart on a new TB,
              * and via longjmp via cpu_loop_exit.
              */
-            if (tcg_ops->cpu_exec_interrupt(cpu, interrupt_request)) {
+            if (exec_interrupt(cpu, interrupt_request)) {
                 if (!tcg_ops->need_replay_interrupt ||
                     tcg_ops->need_replay_interrupt(interrupt_request)) {
                     replay_interrupt();
@@ -875,6 +901,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
         /* If we exit via cpu_loop_exit/longjmp it is reset in cpu_exec */
         bql_unlock();
     }
+check_exit:
 #endif /* !CONFIG_USER_ONLY */
 
     /*
@@ -1068,7 +1095,8 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
         /* Check mandatory TCGCPUOps handlers */
         const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
 #ifndef CONFIG_USER_ONLY
-        assert(tcg_ops->cpu_exec_interrupt);
+        assert(!!tcg_ops->cpu_exec_interrupt !=
+               !!tcg_ops->cpu_exec_interrupt_unlocked);
         assert(tcg_ops->cpu_exec_reset);
         assert(tcg_ops->pointer_wrap);
 #endif /* !CONFIG_USER_ONLY */

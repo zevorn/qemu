@@ -191,8 +191,19 @@ struct TCGCPUOps {
     void (*leaving_halt)(CPUState *cpu);
     /** @do_interrupt: Callback for interrupt handling.  */
     void (*do_interrupt)(CPUState *cpu);
-    /** @cpu_exec_interrupt: Callback for processing interrupts in cpu_exec */
+    /**
+     * @cpu_exec_interrupt: Callback for processing interrupts in cpu_exec.
+     * Called with the BQL held.
+     */
     bool (*cpu_exec_interrupt)(CPUState *cpu, int interrupt_request);
+    /**
+     * @cpu_exec_interrupt_unlocked: Variant of @cpu_exec_interrupt that
+     * manages BQL acquisition internally. Called without the BQL when only
+     * target interrupt bits are pending and record/replay is disabled;
+     * otherwise the caller may hold the BQL. Mutually exclusive with
+     * @cpu_exec_interrupt.
+     */
+    bool (*cpu_exec_interrupt_unlocked)(CPUState *cpu, int interrupt_request);
     /** @cpu_exec_reset: Callback for reset in cpu_exec.  */
     void (*cpu_exec_reset)(CPUState *cpu);
     /**
