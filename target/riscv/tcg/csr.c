@@ -2393,10 +2393,16 @@ static RISCVException rmw_mideleg64(CPURISCVState *env, int csrno,
         *ret_val = env->mideleg;
     }
 
-    env->mideleg = (env->mideleg & ~mask) | (new_val & mask);
+    uint64_t old_mideleg = env->mideleg;
+    uint64_t new_mideleg = (old_mideleg & ~mask) | (new_val & mask);
 
     if (riscv_has_ext(env, RVH)) {
-        env->mideleg |= HS_MODE_INTERRUPTS;
+        new_mideleg |= HS_MODE_INTERRUPTS;
+    }
+
+    if (new_mideleg != old_mideleg) {
+        env->mideleg = new_mideleg;
+        riscv_cpu_interrupt(env);
     }
 
     return RISCV_EXCP_NONE;
@@ -2498,7 +2504,11 @@ static RISCVException rmw_mvien64(CPURISCVState *env, int csrno,
         *ret_val = env->mvien;
     }
 
-    env->mvien = (env->mvien & ~mask) | (new_val & mask);
+    uint64_t new_mvien = (env->mvien & ~mask) | (new_val & mask);
+    if (new_mvien != env->mvien) {
+        env->mvien = new_mvien;
+        riscv_cpu_interrupt(env);
+    }
 
     return RISCV_EXCP_NONE;
 }
@@ -4402,7 +4412,11 @@ static RISCVException rmw_vsie64(CPURISCVState *env, int csrno,
     ret = rmw_mie64(env, csrno, &rval, new_val, wr_mask_mie);
 
     rval_vs = env->vsie & nalias_mask;
-    env->vsie = (env->vsie & ~wr_mask_vsie) | (new_val & wr_mask_vsie);
+    uint64_t new_vsie = (env->vsie & ~wr_mask_vsie) | (new_val & wr_mask_vsie);
+    if (new_vsie != env->vsie) {
+        env->vsie = new_vsie;
+        riscv_cpu_interrupt(env);
+    }
 
     if (ret_val) {
         rval &= alias_mask;
@@ -4481,7 +4495,11 @@ static RISCVException rmw_sie64(CPURISCVState *env, int csrno,
             *ret_val |= env->sie & nalias_mask;
         }
 
-        env->sie = (env->sie & ~sie_mask) | (new_val & sie_mask);
+        uint64_t new_sie = (env->sie & ~sie_mask) | (new_val & sie_mask);
+        if (new_sie != env->sie) {
+            env->sie = new_sie;
+            riscv_cpu_interrupt(env);
+        }
     }
 
     return ret;
@@ -5012,7 +5030,12 @@ static RISCVException write_hstatus(CPURISCVState *env, int csrno,
         get_field(val, HSTATUS_HUPMM) == PMM_FIELD_RESERVED) {
         mask &= ~HSTATUS_HUPMM;
     }
-    env->hstatus = (env->hstatus & ~mask) | (val & mask);
+    uint64_t old_hstatus = env->hstatus;
+    uint64_t new_hstatus = (old_hstatus & ~mask) | (val & mask);
+    env->hstatus = new_hstatus;
+    if ((old_hstatus ^ new_hstatus) & HSTATUS_VGEIN) {
+        riscv_cpu_interrupt(env);
+    }
 
     if (riscv_cpu_mxl(env) != MXL_RV32 && get_field(val, HSTATUS_VSXL) != 2) {
         qemu_log_mask(LOG_UNIMP,
@@ -5087,7 +5110,11 @@ static RISCVException rmw_hvien64(CPURISCVState *env, int csrno,
         *ret_val = env->hvien;
     }
 
-    env->hvien = (env->hvien & ~mask) | (new_val & mask);
+    uint64_t new_hvien = (env->hvien & ~mask) | (new_val & mask);
+    if (new_hvien != env->hvien) {
+        env->hvien = new_hvien;
+        riscv_cpu_interrupt(env);
+    }
 
     return RISCV_EXCP_NONE;
 }
@@ -5160,7 +5187,11 @@ static RISCVException rmw_hideleg64(CPURISCVState *env, int csrno,
         *ret_val = env->hideleg & vs_delegable_ints;
     }
 
-    env->hideleg = (env->hideleg & ~mask) | (new_val & mask);
+    uint64_t new_hideleg = (env->hideleg & ~mask) | (new_val & mask);
+    if (new_hideleg != env->hideleg) {
+        env->hideleg = new_hideleg;
+        riscv_cpu_interrupt(env);
+    }
     return RISCV_EXCP_NONE;
 }
 

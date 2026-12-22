@@ -416,6 +416,22 @@ int riscv_cpu_hviprio_index2irq(int index, int *out_irq, int *out_rdzero)
     return 0;
 }
 
+static bool riscv_cpu_has_hard_irq(CPURISCVState *env)
+{
+    uint64_t gein, vsgein, vstip, irqf_s, irqf_vs = 0;
+
+    gein = get_field(env->hstatus, HSTATUS_VGEIN);
+    vsgein = (env->hgeip & (1ULL << gein)) ? MIP_VSEIP : 0;
+    vstip = env->vstime_irq ? MIP_VSTIP : 0;
+    irqf_s = env->mvien & ~env->mideleg & env->mvip & env->sie;
+
+    if (env->virt_enabled) {
+        irqf_vs = env->hvien & ~env->hideleg & env->hvip & env->vsie;
+    }
+
+    return (riscv_cpu_get_mip(env) | vsgein | vstip | irqf_s | irqf_vs) != 0;
+}
+
 static int riscv_cpu_local_irq_pending(CPURISCVState *env)
 {
     uint64_t irqs, pending, mie, hsie, vsie, irqs_f, irqs_f_vs;
@@ -512,6 +528,11 @@ bool riscv_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
             cs->exception_index = RISCV_EXCP_INT_FLAG | interruptno;
             riscv_cpu_do_interrupt(cs);
             return true;
+        }
+
+        if ((interrupt_request & CPU_INTERRUPT_HARD) &&
+            !riscv_cpu_has_hard_irq(env)) {
+            cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
         }
     }
     return false;
@@ -644,21 +665,11 @@ void riscv_cpu_set_rnmi(RISCVCPU *cpu, uint32_t irq, bool level)
 
 void riscv_cpu_interrupt(CPURISCVState *env)
 {
-    uint64_t gein, vsgein, vstip, irqf_s, irqf_vs = 0;
     CPUState *cs = env_cpu(env);
 
     BQL_LOCK_GUARD();
 
-    gein = get_field(env->hstatus, HSTATUS_VGEIN);
-    vsgein = (env->hgeip & (1ULL << gein)) ? MIP_VSEIP : 0;
-    vstip = env->vstime_irq ? MIP_VSTIP : 0;
-    irqf_s = env->mvien & ~env->mideleg & env->mvip & env->sie;
-
-    if (env->virt_enabled) {
-        irqf_vs = env->hvien & ~env->hideleg & env->hvip & env->vsie;
-    }
-
-    if (riscv_cpu_get_mip(env) | vsgein | vstip | irqf_s | irqf_vs) {
+    if (riscv_cpu_has_hard_irq(env)) {
         cpu_interrupt(cs, CPU_INTERRUPT_HARD);
     } else {
         cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
